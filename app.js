@@ -2,6 +2,7 @@
 (function(){
 "use strict";
 const $ = s => document.querySelector(s);
+const NATIVE = window.CoteoNative||null; // présent seulement dans l'appli Android
 const EUR = new Intl.NumberFormat('fr-FR',{style:'currency',currency:'EUR'});
 const eur = v => v==null ? '—' : EUR.format(v);
 const esc = s => String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -223,7 +224,7 @@ async function openCam(){
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){ toast('Caméra non disponible dans ce navigateur.'); return; }
   try{
     STREAM=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false});
-  }catch(e){ toast(e&&e.name==='NotAllowedError'?'Autorise l’accès à la caméra dans Chrome pour scanner.':'Impossible d’ouvrir la caméra.'); return; }
+  }catch(e){ toast(e&&e.name==='NotAllowedError'?(NATIVE?'Autorise la caméra : Paramètres du téléphone > Applications > Cotéo > Autorisations.':'Autorise l’accès à la caméra dans Chrome pour scanner.'):'Impossible d’ouvrir la caméra.'); return; }
   const v=$('#vid'); v.srcObject=STREAM; try{ await v.play(); }catch(e){}
   $('#cam').hidden=false; document.body.style.overflow='hidden';
   const tr=STREAM.getVideoTracks()[0]; let caps={}; try{ caps=tr.getCapabilities?tr.getCapabilities():{}; }catch(e){}
@@ -231,9 +232,9 @@ async function openCam(){
   try{ if(caps.focusMode&&caps.focusMode.includes('continuous')) await tr.applyConstraints({advanced:[{focusMode:'continuous'}]}); }catch(e){}
   setCamMode(S.camMode); renderCamLast(); renderCamSess();
   clearInterval(RAF.timer); RAF.timer=setInterval(rafTick,250);
-  try{ if(navigator.wakeLock) WAKE=await navigator.wakeLock.request('screen'); }catch(e){ WAKE=null; }
+  if(NATIVE) NATIVE.keepAwake(true); else try{ if(navigator.wakeLock) WAKE=await navigator.wakeLock.request('screen'); }catch(e){ WAKE=null; }
 }
-function closeCam(){ clearInterval(RAF.timer); RAF.timer=null; try{ WAKE&&WAKE.release(); }catch(e){} WAKE=null; if(STREAM){ STREAM.getTracks().forEach(t=>t.stop()); STREAM=null; } $('#vid').srcObject=null; $('#cam').hidden=true; document.body.style.overflow=''; renderAll(); }
+function closeCam(){ if(NATIVE) NATIVE.keepAwake(false); clearInterval(RAF.timer); RAF.timer=null; try{ WAKE&&WAKE.release(); }catch(e){} WAKE=null; if(STREAM){ STREAM.getTracks().forEach(t=>t.stop()); STREAM=null; } $('#vid').srcObject=null; $('#cam').hidden=true; document.body.style.overflow=''; renderAll(); }
 const CAMHINT={one:'Cadre la carte entière, numéro du bas lisible',page:'Cadre toute la page du classeur, bien à plat',raf:'Pose une carte dans le cadre : elle est scannée et ajoutée toute seule'};
 function setCamMode(m){ S.camMode=m; document.querySelectorAll('#camMode button').forEach(b=>b.classList.toggle('on',b.dataset.m===m)); $('#guide').classList.toggle('page',m==='page'); $('#guide').classList.toggle('raf',m==='raf'); $('#camHint').textContent=CAMHINT[m]; RAF.sigs=[]; RAF.prev=null; RAF.stable=0; RAF.next=Date.now()+800; }
 function guideRect(margin){
@@ -342,7 +343,7 @@ function renderCols(){
     <div class="stack" style="margin-top:12px">${ids.length?ids.map(id=>{ const c=COLS[id], s=colStats(c); return `<button class="colcard" data-act="openCol" data-id="${esc(id)}"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#9aa1ba" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg></div><div class="grow"><div class="ell" style="font-weight:700">${esc(c.name)}</div><div class="sub num">${s.n} carte${s.n>1?'s':''}</div></div><div class="val num">${eur(s.v)}</div></button>`; }).join(''):`<div class="empty">Aucune carte pour l'instant.<br>Scanne ta première carte pour démarrer.</div>`}
     <button class="btn" style="width:100%" data-act="newCol">+ Nouvelle collection</button>
     <div class="row"><button class="btn grow" data-act="backup">Sauvegarder</button><label class="btn grow" style="position:relative;overflow:hidden">Restaurer<input type="file" accept="application/json,.json" id="restoreIn" style="position:absolute;inset:0;opacity:0"></label></div>
-    <div class="note">Tes collections sont gardées sur ce téléphone, dans Chrome. Fais une sauvegarde de temps en temps (fichier à garder ou à envoyer sur un autre téléphone).</div></div>`;
+    <div class="note">Tes collections sont gardées sur ce téléphone, dans ${NATIVE?'l\'appli : la désinstaller les efface':'Chrome'}. Fais une sauvegarde de temps en temps (fichier à garder ou à envoyer sur un autre téléphone).</div></div>`;
     bindHist();
     return;
   }
@@ -466,7 +467,7 @@ function ebText(w){ const c=BYID.get(EB.id); ebReadPrice(); const t=ebTitle(c,EB
   if(w==='title') return t; if(w==='desc') return d; if(w==='specs') return sp;
   return `TITRE\n${t}\n\nPRIX\n${EB.p.toFixed(2).replace('.',',')} €\n\nDESCRIPTION\n${d}\n\nCARACTÉRISTIQUES\n${sp}`; }
 function ebRemember(){ ebReadPrice(); const k=EB.id+'|'+EB.v; LISTED[k]={p:EB.p,cond:EB.cond,lang:EB.lang,at:(LISTED[k]&&LISTED[k].at)||Date.now()}; lset(K.listed,LISTED); }
-async function copyText(txt,label){ try{ await navigator.clipboard.writeText(txt); toast(label+' copié'+(label==='Tout'?'':'')); return true; }catch(e){ openSheet(`<div style="font-weight:800;margin-bottom:8px">Copie manuelle</div><textarea readonly>${esc(txt)}</textarea><button class="btn" style="width:100%;margin-top:10px" data-act="close">Fermer</button>`); return false; } }
+async function copyText(txt,label){ try{ if(NATIVE) NATIVE.copy(txt); else await navigator.clipboard.writeText(txt); toast(label+' copié'+(label==='Tout'?'':'')); return true; }catch(e){ openSheet(`<div style="font-weight:800;margin-bottom:8px">Copie manuelle</div><textarea readonly>${esc(txt)}</textarea><button class="btn" style="width:100%;margin-top:10px" data-act="close">Fermer</button>`); return false; } }
 
 /* ---------- suivi des ventes ---------- */
 let SALES=lget(K.sales,[]);
@@ -599,7 +600,9 @@ function askName(title,val,cb){
 function newCol(after){ askName('Nouvelle collection','',name=>{ const id='c'+Date.now().toString(36)+Math.random().toString(36).slice(2,6); COLS[id]={name,created:Date.now(),items:{}}; saveCols(); S.target=id; lset(K.target,id); renderAll(); if(after) after(id); toast('Collection créée'); }); }
 function listText(col){ const s=colStats(col); return `${col.name} — ${s.n} cartes — ${eur(s.v)}\n\n`+Object.values(col.items||{}).map(it=>({it,c:BYID.get(it.id)})).filter(x=>x.c).sort((a,b)=>(price(b.c,b.it.v)||0)-(price(a.c,a.it.v)||0)).map(x=>`${x.it.q} × ${x.c.name} — ${x.c.set.name} ${x.c.num}/${x.c.set.off||'?'} (${VLAB[x.it.v]}) — ${eur(price(x.c,x.it.v))}`).join('\n'); }
 function backup(){
-  const blob=new Blob([JSON.stringify({app:'coteo',v:2,date:new Date().toISOString(),cols:COLS,listed:LISTED,sales:SALES,hist:HIST},null,1)],{type:'application/json'});
+  const txt=JSON.stringify({app:'coteo',v:2,date:new Date().toISOString(),cols:COLS,listed:LISTED,sales:SALES,hist:HIST},null,1);
+  if(NATIVE){ NATIVE.save('coteo-sauvegarde-'+new Date().toISOString().slice(0,10)+'.json',txt); return; }
+  const blob=new Blob([txt],{type:'application/json'});
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='coteo-sauvegarde-'+new Date().toISOString().slice(0,10)+'.json'; document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); },1000);
 }
 function restore(file){
@@ -665,7 +668,8 @@ document.addEventListener('click',e=>{
     case 'colMenu': openSheet(`<div style="font-size:19px;font-weight:800;margin-bottom:12px">${esc(COLS[S.col].name)}</div><div class="stack"><button class="btn" style="width:100%" data-act="rename">Renommer</button><button class="btn" style="width:100%" data-act="shareList">Partager la liste</button><button class="btn danger" style="width:100%" data-act="delAsk">Supprimer la collection</button><button class="btn ghost" style="width:100%" data-act="close">Fermer</button></div>`); break;
     case 'rename': { const col=COLS[S.col]; askName('Renommer',col.name,v=>{ col.name=v; saveCols(); renderAll(); }); break; }
     case 'shareList': { const txt=listText(COLS[S.col]); closeSheet();
-        if(navigator.share){ navigator.share({title:COLS[S.col].name,text:txt}).catch(()=>{}); }
+        if(NATIVE) NATIVE.share(COLS[S.col].name,txt);
+        else if(navigator.share){ navigator.share({title:COLS[S.col].name,text:txt}).catch(()=>{}); }
         else if(navigator.clipboard){ navigator.clipboard.writeText(txt).then(()=>toast('Liste copiée'),()=>toast('Copie impossible')); } break; }
     case 'delAsk': openSheet(`<div style="font-size:19px;font-weight:800;margin-bottom:6px">Supprimer « ${esc(COLS[S.col].name)} » ?</div><div class="sub" style="margin-bottom:14px">Toutes les cartes de cette collection seront retirées. C'est définitif.</div><div class="row"><button class="btn grow" data-act="close">Annuler</button><button class="btn grow danger" data-act="delYes">Supprimer</button></div>`); break;
     case 'delYes': delete COLS[S.col]; S.col=null; saveCols(); closeSheet(); renderAll(); toast('Collection supprimée'); break;
@@ -682,8 +686,19 @@ document.addEventListener('click',e=>{
 document.addEventListener('visibilitychange',()=>{ if(document.hidden && STREAM) closeCam(); });
 function setTab(t){ S.tab=t; document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('on',x.dataset.tab===t)); ['scan','cols','sales','explore'].forEach(v=>$('#v-'+v).classList.toggle('on',v===t)); window.scrollTo(0,0); renderAll(); }
 
+/* bouton retour d'Android : ferme ce qui est ouvert, sinon laisse quitter l'appli */
+window.coteoBack=()=>{
+  if(STREAM||!$('#cam').hidden){ closeCam(); return true; }
+  if($('#sheet').classList.contains('on')){ closeSheet(); return true; }
+  if(S.tab==='cols'&&S.col){ S.col=null; renderCols(); return true; }
+  if(S.tab==='explore'&&S.q){ S.q=''; $('#q').value=''; renderExplore(); return true; }
+  if(S.tab==='explore'&&S.exSet!=null){ S.exSet=null; renderExplore(); return true; }
+  if(S.tab!=='scan'){ setTab('scan'); return true; }
+  return false;
+};
+
 /* ---------- start ---------- */
 $('#scanRes').innerHTML='<div class="card row"><div class="spin"></div><div>Chargement de la base de cartes…</div></div>';
 loadDB().then(()=>{ recordHist(); renderAll(); dailyRefresh(); }).catch(()=>{ $('#scanRes').innerHTML='<div class="note warn">Impossible de charger la base de cartes. Vérifie ta connexion puis recharge la page.</div>'; });
-if('serviceWorker' in navigator){ window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{})); }
+if(!NATIVE&&'serviceWorker' in navigator){ window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{})); }
 })();
