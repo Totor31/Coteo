@@ -1,0 +1,38 @@
+plugins { id 'com.android.application' version '8.7.3' }
+
+// Signature : android/signature.properties (jamais sur GitHub, voir android/README.md)
+def sig = new Properties()
+def sigFile = rootProject.file('signature.properties')
+if (sigFile.exists()) sigFile.withInputStream { sig.load(it) }
+
+// Les pages web de Cotéo (racine du dépôt) sont copiées dans l'appli à chaque compilation
+def webAssets = tasks.register('webAssets', Sync) {
+    from(rootProject.file('..')) {
+        include 'index.html', 'app.js', 'style.css', 'data/db.json', 'icons/icon.svg', 'icons/icon-192.png', 'fonts/**'
+    }
+    into layout.buildDirectory.dir('webAssets/www')
+}
+
+android {
+    namespace 'fr.coteo.app'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'fr.coteo.app'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+    signingConfigs {
+        if (sigFile.exists()) release {
+            storeFile rootProject.file(sig.storeFile)
+            storePassword sig.storePassword
+            keyAlias sig.keyAlias
+            keyPassword sig.keyPassword
+        }
+    }
+    buildTypes { release { if (sigFile.exists()) signingConfig signingConfigs.release } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    sourceSets { main.assets.srcDir layout.buildDirectory.dir('webAssets') }
+}
+tasks.named('preBuild') { dependsOn webAssets }
