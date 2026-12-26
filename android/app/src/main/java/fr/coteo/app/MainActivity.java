@@ -5,10 +5,15 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.util.Base64;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
@@ -196,11 +201,84 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Cotéo", text)));
         }
 
+        /** "0" : échec, "1" : enregistrée dans l'appli, "2" : copiée aussi dans Téléchargements. */
+        @JavascriptInterface public synchronized String autoSave(String text) {
+            byte[] data = text.getBytes(StandardCharsets.UTF_8);
+            if (!writeAuto(data)) return "0";
+            return writeDownloads(data) ? "2" : "1";
+        }
+
+        @JavascriptInterface public synchronized String readAuto() {
+            try { return autoFile().exists() ? new String(readAll(autoFile()), StandardCharsets.UTF_8) : ""; }
+            catch (IOException e) { return ""; }
+        }
+
+        @JavascriptInterface public boolean savePhoto(String name, String base64) {
+            if (Build.VERSION.SDK_INT < 29) return false;
+            return insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, name, "image/jpeg", Environment.DIRECTORY_PICTURES, Base64.decode(base64, Base64.DEFAULT)) != null;
+        }
+
         @JavascriptInterface public void keepAwake(boolean on) {
             runOnUiThread(() -> {
                 if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             });
+        }
+    }
+
+    /* ---------- sauvegarde automatique et photos ---------- */
+    /** Seul ce dossier est repris par la sauvegarde Google du téléphone (voir res/xml). */
+    File autoFile() { return new File(new File(getFilesDir(), "sauvegarde"), "coteo.json"); }
+
+    static byte[] readAll(File f) throws IOException {
+        try (InputStream in = new FileInputStream(f); java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream()) {
+            byte[] b = new byte[16384];
+            int n;
+            while ((n = in.read(b)) > 0) o.write(b, 0, n);
+            return o.toByteArray();
+        }
+    }
+
+    boolean writeAuto(byte[] data) {
+        File f = autoFile(), tmp = new File(f.getPath() + ".tmp");
+        if (!f.getParentFile().isDirectory() && !f.getParentFile().mkdirs()) return false;
+        try (FileOutputStream o = new FileOutputStream(tmp)) {
+            o.write(data);
+            o.getFD().sync();
+        } catch (IOException e) { return false; }
+        return tmp.renameTo(f); // l'ancienne sauvegarde reste intacte tant que la nouvelle n'est pas complète
+    }
+
+    /** Copie dans Téléchargements/Coteo : elle reste sur le téléphone même si l'appli est désinstallée. */
+    boolean writeDownloads(byte[] data) {
+        if (Build.VERSION.SDK_INT < 29) return false;
+        android.content.SharedPreferences p = getSharedPreferences("sauvegarde", MODE_PRIVATE);
+        String known = p.getString("uri", null);
+        if (known != null) {
+            try (OutputStream o = getContentResolver().openOutputStream(Uri.parse(known), "wt")) {
+                if (o != null) { o.write(data); return true; }
+            } catch (Exception e) { /* fichier supprimé : on en crée un autre */ }
+        }
+        Uri u = insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "coteo-sauvegarde-auto.json", "application/json", Environment.DIRECTORY_DOWNLOADS, data);
+        if (u == null) return false;
+        p.edit().putString("uri", u.toString()).apply();
+        return true;
+    }
+
+    Uri insert(Uri where, String name, String type, String dir, byte[] data) {
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        v.put(MediaStore.MediaColumns.MIME_TYPE, type);
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, dir + "/Coteo");
+        Uri u = null;
+        try {
+            u = getContentResolver().insert(where, v);
+            if (u == null) return null;
+            try (OutputStream o = getContentResolver().openOutputStream(u)) { o.write(data); }
+            return u;
+        } catch (Exception e) {
+            if (u != null) try { getContentResolver().delete(u, null, null); } catch (Exception ignored) { }
+            return null;
         }
     }
 

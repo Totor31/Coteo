@@ -9,7 +9,9 @@
         android:label="Cotéo"
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/Coteo"
-        android:allowBackup="false"
+        android:allowBackup="true"
+        android:fullBackupContent="@xml/sauvegarde"
+        android:dataExtractionRules="@xml/sauvegarde_regles"
         android:usesCleartextTraffic="false"
         android:hardwareAccelerated="true">
         <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true"/>

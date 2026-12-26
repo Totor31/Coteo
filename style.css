@@ -174,3 +174,11 @@ textarea{width:100%;min-height:180px;background:var(--s2);border:1px solid var(-
 .list.flat{border:0;background:none;border-radius:0}
 .list.flat .li{padding:8px 0}
 .tabs button{font-size:11px}
+.phs{display:flex;gap:10px;align-items:stretch}
+.phb{position:relative;width:76px;flex:none}
+.phb>button:first-child{width:76px;height:106px;border-radius:9px;border:1.5px dashed var(--line);background:var(--s2);display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden;position:relative;font-size:13px;color:var(--mu)}
+.phb b{font-size:24px;color:var(--ac);line-height:1.1}
+.phb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.phb img+span{position:absolute;left:0;right:0;bottom:0;background:rgba(14,17,32,.75);color:#fff;font-size:12px;padding:2px 0}
+.phx{position:absolute;top:-8px;right:-8px;width:30px;height:30px;border-radius:50%;background:var(--s3);color:#fff;font-size:13px;border:1px solid var(--line)}
+.phside{display:flex;flex-direction:column;gap:8px;justify-content:center;min-width:0;flex:1}

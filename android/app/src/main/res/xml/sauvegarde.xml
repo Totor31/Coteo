@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 et avant : seule la sauvegarde des collections part chez Google, jamais la clé d'API -->
+<full-backup-content>
+    <include domain="file" path="sauvegarde/"/>
+</full-backup-content>

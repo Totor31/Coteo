@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 et après : même règle, pour la sauvegarde Google et le transfert vers un nouveau téléphone -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="sauvegarde/"/>
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="sauvegarde/"/>
+    </device-transfer>
+</data-extraction-rules>
