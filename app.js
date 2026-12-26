@@ -94,15 +94,22 @@ function renderKeyNote(){ $('#keyNote').innerHTML = apiKey() ? '' : `<div class=
 /* ---------- AI recognition ---------- */
 function apiKey(){ return lget(K.key,''); }
 function modelPref(){ const m=lget(K.model,'precise'); return MODELS[m]?m:'precise'; }
+/* requête avec délai maximal : sans lui, une réponse qui n'arrive jamais laisse l'analyse tourner sans fin */
+async function fetchJson(url, opts, ms){
+  const ac=new AbortController(); let late=false; const t=setTimeout(()=>{ late=true; ac.abort(); },ms);
+  try{ const r=await fetch(url,Object.assign({},opts,{signal:ac.signal})); let d=null; try{ d=await r.json(); }catch(e){ if(late) throw e; } return {r,d}; }
+  catch(e){ throw fail(late?'timeout':'net'); }
+  finally{ clearTimeout(t); }
+}
+function fail(code,msg){ const e=new Error(msg||String(code)); e.code=code; return e; }
 /* choisit automatiquement le modèle Gemini le plus récent disponible pour cette clé */
 async function discoverModels(key, force){
   const cache=lget(K.gm,null);
   if(!force && cache && cache.key===key.slice(-6) && Date.now()-cache.at<7*864e5) return cache;
   const out={key:key.slice(-6),at:Date.now()};
   try{
-    const r=await fetch(GAPI+'/models?pageSize=1000',{headers:{'x-goog-api-key':key}});
-    if(!r.ok) return cache||out;
-    const d=await r.json();
+    const {r,d}=await fetchJson(GAPI+'/models?pageSize=1000',{headers:{'x-goog-api-key':key}},8000);
+    if(!r.ok||!d) return cache||out;
     const best={};
     (d.models||[]).forEach(m=>{
       if(!(m.supportedGenerationMethods||[]).includes('generateContent')) return;
@@ -117,20 +124,33 @@ async function discoverModels(key, force){
   }catch(e){ return cache||out; }
   return out;
 }
-async function modelId(key){ const p=MODELS[modelPref()]; const gm=await discoverModels(key); return gm[p.kind]||p.fallback; }
-async function gemini(key, parts, maxTok){
-  const model=await modelId(key);
-  const body={contents:[{role:'user',parts}],generationConfig:{temperature:0.1,maxOutputTokens:maxTok,responseMimeType:'application/json'}};
-  let r;
-  try{ r=await fetch(GAPI+'/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':key},body:JSON.stringify(body)}); }
-  catch(e){ const er=new Error('net'); er.code='net'; throw er; }
-  if(!r.ok){ let msg='',st=''; try{ const j=await r.json(); msg=j.error.message||''; st=j.error.status||''; }catch(e){}
+async function modelId(key, pref){ const p=MODELS[pref||modelPref()]; const gm=await discoverModels(key); return gm[p.kind]||p.fallback; }
+/* Gemini 3 : température laissée par défaut (une valeur basse peut le faire tourner en boucle), réflexion courte,
+   et une limite de réponse large car la réflexion est comptée dedans */
+async function askModel(key, model, parts, maxTok, ms){
+  const call=think=>fetchJson(GAPI+'/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':key},
+    body:JSON.stringify({contents:[{role:'user',parts}],generationConfig:Object.assign({maxOutputTokens:maxTok,responseMimeType:'application/json'},think?{thinkingConfig:{thinkingLevel:'low'}}:{})})},ms);
+  let {r,d}=await call(true);
+  if(r.status===400 && /think/i.test(d&&d.error&&d.error.message||'')) ({r,d}=await call(false)); // modèle sans ce réglage
+  if(!r.ok){
     if(r.status===404) try{ localStorage.removeItem(K.gm); }catch(e){}
-    const er=new Error(msg||('HTTP '+r.status)); er.code=r.status; er.status=st; throw er; }
-  const d=await r.json();
-  const c=(d.candidates||[])[0];
-  if(!c){ const er=new Error((d.promptFeedback&&d.promptFeedback.blockReason)||'réponse vide'); er.code='empty'; throw er; }
-  return ((c.content&&c.content.parts)||[]).filter(p=>p.text&&!p.thought).map(p=>p.text).join('\n');
+    throw fail(r.status,(d&&d.error&&d.error.message)||('HTTP '+r.status)); }
+  const c=((d&&d.candidates)||[])[0];
+  if(!c) throw fail('empty',(d&&d.promptFeedback&&d.promptFeedback.blockReason)||'réponse vide');
+  const txt=((c.content&&c.content.parts)||[]).filter(p=>p.text&&!p.thought).map(p=>p.text).join('\n');
+  if(!txt.trim()||c.finishReason==='MAX_TOKENS') throw fail('empty',c.finishReason||'réponse vide');
+  return txt;
+}
+/* un seul second essai, avec le modèle Économique, si le premier est lent, surchargé ou à court de quota */
+async function gemini(key, parts, maxTok, ms, onRetry){
+  const first=await modelId(key);
+  try{ return await askModel(key,first,parts,maxTok,ms); }
+  catch(e){
+    if(!['timeout','empty',404,429,500,502,503,504].includes(e.code)) throw e;
+    const second=await modelId(key,'fast'); if(second===first) throw e;
+    if(onRetry) onRetry();
+    try{ return await askModel(key,second,parts,maxTok,ms); }catch(e2){ throw e.code===429?e:e2; }
+  }
 }
 function prompt(mode){
   return `You identify Pokémon Trading Card Game cards in a photo. ${mode==='page'?'The photo shows a binder page or several cards: list EVERY card you can see, in reading order (top-left to bottom-right).':mode==='one'?'The photo shows one card; if several are visible, return only the main, centered one.':'The photo may show one card or several: list every card you can see, in reading order.'}
@@ -146,19 +166,23 @@ For each card read carefully:
 - confidence: 0 to 1, how sure you are of name and number.
 Return ONLY JSON, no prose: {"cards":[{"name_printed":"","name_fr":"","number":"","total":"","set_hint":"","language":"","finish":"","box":[0,0,1,1],"confidence":0}]}. If no card is visible return {"cards":[]}.`;
 }
-function parseLoose(s){ s=String(s||''); const a=s.indexOf('{'), b=s.lastIndexOf('}'); if(a<0||b<a) return null; try{ return JSON.parse(s.slice(a,b+1)); }catch(e){ return null; } }
+function parseLoose(s){ s=String(s||''); for(const [o,c] of [['{','}'],['[',']']]){ const a=s.indexOf(o), b=s.lastIndexOf(c); if(a>=0&&b>a) try{ return JSON.parse(s.slice(a,b+1)); }catch(e){} } return null; }
 async function recognise(b64, mode){
-  const key=apiKey(); if(!key){ const e=new Error('nokey'); e.code='nokey'; throw e; }
-  const txt=await gemini(key,[{inline_data:{mime_type:'image/jpeg',data:b64}},{text:prompt(mode)}], mode==='one'?2048:8192);
-  const j=parseLoose(txt); return (j&&Array.isArray(j.cards))?j.cards:(Array.isArray(j)?j:[]);
+  const key=apiKey(); if(!key) throw fail('nokey');
+  const one=mode==='one';
+  const txt=await gemini(key,[{inline_data:{mime_type:'image/jpeg',data:b64}},{text:prompt(mode)}], one?8192:24576, one?25000:50000, ()=>{ S.retry=true; renderBusy(); });
+  const j=parseLoose(txt); const l=Array.isArray(j)?j:(j&&Array.isArray(j.cards)?j.cards:(j&&(j.name_printed||j.name_fr)?[j]:null));
+  if(!l) throw fail('badjson'); return l.filter(x=>x&&typeof x==='object');
 }
 function errText(e){
   const c=e&&e.code, m=String(e&&e.message||'');
   if(c==='nokey') return 'Ajoute ta clé d’API dans les réglages.';
-  if(c==='net') return 'Pas de connexion internet.';
+  if(c==='net') return navigator.onLine===false?'Pas de connexion internet.':'Gemini est injoignable. Vérifie ta connexion internet.';
+  if(c==='timeout') return 'Gemini met trop de temps à répondre. Réessaie, ou choisis le mode Économique dans les réglages.';
+  if(c==='badjson') return 'Réponse de Gemini illisible. Réessaie.';
   if((c===400&&/api key/i.test(m))||c===401||c===403) return 'Clé d’API refusée : vérifie-la dans les réglages.';
   if(c===429) return 'Limite gratuite atteinte : patiente une minute (ou jusqu’à demain si c’est la limite du jour).';
-  if(c===503||c===500) return 'Gemini est surchargé, réessaie dans un instant.';
+  if([500,502,503,504].includes(c)) return 'Gemini est surchargé, réessaie dans un instant.';
   if(c===404) return 'Modèle introuvable : réessaie, l’appli va en choisir un autre.';
   if(c==='empty') return 'Gemini n’a rien renvoyé pour cette photo. Réessaie.';
   return 'Analyse impossible ('+(m||'erreur')+').';
@@ -187,13 +211,13 @@ function crop(cv,box){
 function scaleCanvas(src,max){ const sc=Math.min(1,max/Math.max(src.width,src.height)); if(sc===1) return src; const c=document.createElement('canvas'); c.width=Math.round(src.width*sc); c.height=Math.round(src.height*sc); c.getContext('2d').drawImage(src,0,0,c.width,c.height); return c; }
 
 async function analyse(cv, mode){
-  S.busy++; S.lastErr=null; renderBusy();
+  S.busy++; S.lastErr=null; S.errMsg=''; S.retry=false; if(S.busy===1) S.t0=Date.now(); renderBusy(); renderCamLast();
   try{
     const small=scaleCanvas(cv, mode==='one'?1100:1700);
     const b64=small.toDataURL('image/jpeg',.86).split(',')[1];
     let list=await recognise(b64,mode);
     if(mode==='one') list=list.slice(0,1);
-    if(!list.length){ toast('Aucune carte reconnue : rapproche-toi, évite les reflets.'); return []; }
+    if(!list.length){ S.lastErr='none'; S.errMsg='Aucune carte reconnue : rapproche-toi, évite les reflets.'; return []; }
     const batch=Date.now();
     const items=list.map((d,i)=>{
       const m=matchCard(d); const top=m[0];
@@ -206,8 +230,8 @@ async function analyse(cv, mode){
     items.forEach(r=>{ if(r.pick) livePrice(r.pick).then(()=>{ renderResults(); renderCamLast(); }); });
     renderResults(); renderCamLast();
     return items;
-  }catch(e){ S.lastErr=e&&e.code; toast(errText(e)); if(e&&(e.code==='nokey'||e.code===401||e.code===403||(e.code===400&&/api key/i.test(e.message)))) setTimeout(openSettings,600); return []; }
-  finally{ S.busy--; renderBusy(); }
+  }catch(e){ S.lastErr=(e&&e.code)||'err'; S.errMsg=errText(e); if(e&&(e.code==='nokey'||e.code===401||e.code===403||(e.code===400&&/api key/i.test(e.message)))) setTimeout(openSettings,600); return []; }
+  finally{ S.busy--; renderBusy(); renderCamLast(); }
 }
 
 async function onFile(file){
@@ -236,7 +260,7 @@ async function openCam(){
 }
 function closeCam(){ if(NATIVE) NATIVE.keepAwake(false); clearInterval(RAF.timer); RAF.timer=null; try{ WAKE&&WAKE.release(); }catch(e){} WAKE=null; if(STREAM){ STREAM.getTracks().forEach(t=>t.stop()); STREAM=null; } $('#vid').srcObject=null; $('#cam').hidden=true; document.body.style.overflow=''; renderAll(); }
 const CAMHINT={one:'Cadre la carte entière, numéro du bas lisible',page:'Cadre toute la page du classeur, bien à plat',raf:'Pose une carte dans le cadre : elle est scannée et ajoutée toute seule'};
-function setCamMode(m){ S.camMode=m; document.querySelectorAll('#camMode button').forEach(b=>b.classList.toggle('on',b.dataset.m===m)); $('#guide').classList.toggle('page',m==='page'); $('#guide').classList.toggle('raf',m==='raf'); $('#camHint').textContent=CAMHINT[m]; RAF.sigs=[]; RAF.prev=null; RAF.stable=0; RAF.next=Date.now()+800; }
+function setCamMode(m){ S.camMode=m; document.querySelectorAll('#camMode button').forEach(b=>b.classList.toggle('on',b.dataset.m===m)); $('#guide').classList.toggle('page',m==='page'); $('#guide').classList.toggle('raf',m==='raf'); $('#camHint').textContent=CAMHINT[m]; RAF.sigs=[]; RAF.fails=0; RAF.paused=false; RAF.prev=null; RAF.stable=0; RAF.next=Date.now()+800; }
 function guideRect(margin){
   const v=$('#vid'); const vw=v.videoWidth, vh=v.videoHeight; if(!vw) return null;
   const W=v.clientWidth, H=v.clientHeight; const sc=Math.max(W/vw,H/vh); const ox=(vw*sc-W)/2, oy=(vh*sc-H)/2;
@@ -252,6 +276,7 @@ function grab(){
   cv.getContext('2d').drawImage(r.v,r.sx,r.sy,r.sw,r.sh,0,0,cv.width,cv.height); return cv;
 }
 async function shoot(auto){
+  if(!auto){ RAF.fails=0; RAF.paused=false; if(S.busy>=3){ toast('Analyses en cours, un instant…'); return; } }
   const cv=grab(); if(!cv){ if(!auto) toast('Caméra pas prête.'); return; }
   const g=$('#guide'); g.classList.remove('flash'); void g.offsetWidth; g.classList.add('flash');
   try{ navigator.vibrate && navigator.vibrate(30); }catch(e){}
@@ -259,6 +284,7 @@ async function shoot(auto){
   const items=await analyse(cv, S.camMode==='page'?'page':'one');
   if(!raf) return;
   if(S.lastErr===429) RAF.next=Date.now()+30000;
+  else if(S.lastErr){ if(++RAF.fails>=2) RAF.paused=true; } else RAF.fails=0; // pas de rafale qui boucle sur des échecs
   const r=items[0]; if(!r) return;
   const dup = r.pick && RAF.lastId===r.pick+'|'+r.v;
   if(r.pick && !r.amb && !dup){
@@ -270,7 +296,7 @@ async function shoot(auto){
   }
 }
 /* rafale : déclenche tout seul quand une nouvelle carte est posée et immobile */
-const RAF={timer:null,prev:null,stable:0,sigs:[],next:0,lastId:null,cv:null};
+const RAF={fails:0,paused:false,timer:null,prev:null,stable:0,sigs:[],next:0,lastId:null,cv:null};
 let WAKE=null;
 function sigNow(){
   const r=guideRect(0); if(!r) return null;
@@ -287,16 +313,24 @@ function rafTick(){
   const mv=RAF.prev?sdiff(s,RAF.prev):99; RAF.prev=s; RAF.stable = mv<5 ? RAF.stable+1 : 0;
   const hint=$('#camHint'); const now=Date.now();
   if(S.busy){ hint.textContent='Analyse…'; return; }
+  if(RAF.paused){ hint.textContent='Rafale en pause : touche le bouton photo pour reprendre'; return; }
   if(S.lastErr===429 && now<RAF.next){ hint.textContent='Limite gratuite atteinte : pause de quelques secondes…'; return; }
   if(RAF.stable<3){ hint.textContent=CAMHINT.raf; return; }
   if(RAF.sigs.some(x=>sdiff(x,s)<14)){ hint.textContent='Carte déjà scannée : pose la suivante'; return; }
   if(now<RAF.next) return;
   RAF.sigs.push(s); if(RAF.sigs.length>6) RAF.sigs.shift(); RAF.next=now+4000; shoot(true);
 }
-function renderBusy(){ const b=$('#camBusy'); if(b) b.style.visibility=S.busy?'visible':'hidden'; const st=$('#scanStatus'); if(st) st.innerHTML=S.busy&&$('#cam').hidden?`<div class="card row"><div class="spin"></div><div>Analyse de la photo…</div></div>`:''; }
+let busyT=null;
+function renderBusy(){
+  const sec=S.busy?Math.round((Date.now()-S.t0)/1000):0; const txt=(S.retry?'Second essai':'Analyse')+(sec>1?' · '+sec+' s':'');
+  const b=$('#camBusy'); if(b){ b.style.visibility=S.busy?'visible':'hidden'; b.querySelector('span').textContent=txt; }
+  const st=$('#scanStatus'); if(st) st.innerHTML=!$('#cam').hidden?'':S.busy?`<div class="card row"><div class="spin"></div><div>${txt}</div></div>`:S.errMsg?`<div class="note warn" role="alert">${esc(S.errMsg)}</div>`:'';
+  if(S.busy&&!busyT) busyT=setInterval(renderBusy,1000); if(!S.busy&&busyT){ clearInterval(busyT); busyT=null; }
+}
 function renderCamSess(){ const el=$('#camSess'); if(el) el.textContent='Session · '+eur(S.session.v); }
 function renderCamLast(){
   const el=$('#camLast'); if(!el||$('#cam').hidden) return;
+  if(S.errMsg){ el.innerHTML=`<div class="lastcard" role="alert"><div class="grow" style="font-size:14px">${esc(S.errMsg)}</div></div>`; return; }
   const items=S.results.filter(r=>r.batch===S.lastBatch); if(!items.length){ el.innerHTML=''; return; }
   if(items.length===1){
     const r=items[0]; const c=r.pick?BYID.get(r.pick):null;
@@ -586,7 +620,7 @@ async function testKey(){
   out.innerHTML='<span class="spin" style="display:inline-block;vertical-align:-4px"></span> Test…';
   try{
     await discoverModels(k,true);
-    const txt=await gemini(k,[{text:'Return {"ok":true} as JSON.'}],256);
+    await askModel(k,await modelId(k),[{text:'Return {"ok":true} as JSON.'}],2048,20000);
     out.innerHTML=`<span style="color:var(--ok)">Clé valide, tout est prêt.</span> <span style="font-size:12px">(modèle : ${esc(await modelId(k))})</span>`;
   }catch(e){ out.textContent=errText(e); }
 }
